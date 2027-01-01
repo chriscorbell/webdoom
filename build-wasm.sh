@@ -9,7 +9,7 @@
 #   3. ../emsdk/                   — one level up
 #
 # Produces:
-#   build-wasm/uzdoom.{html,js,wasm,data,-loader.js}
+#   build-wasm/uzdoom.{html,js,wasm}, loader scripts, and game support files
 
 set -euo pipefail
 
@@ -158,7 +158,6 @@ cmake "$SRC" \
   -DHAVE_VULKAN=OFF \
   -DHAVE_GLES2=ON \
   -DNO_GTK=ON \
-  -DNO_SDL_JOYSTICK=ON \
   -DFORCE_INTERNAL_BZIP2=ON
 
 echo
@@ -167,5 +166,5 @@ cmake --build . -j"$JOBS"
 
 echo
 echo "== Done =="
-echo "Output: $BUILD/uzdoom.html (+ .js / .wasm / .data)"
+echo "Output: $BUILD/uzdoom.html (+ .js / .wasm)"
 echo "Run:    python $SRC/web/serve.py   # then open http://localhost:8080/uzdoom.html"

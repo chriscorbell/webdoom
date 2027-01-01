@@ -1278,6 +1278,14 @@ extern "C" void uzdoom_sync_saves();
 
 static int s_emsc_lasttic = 0;
 
+// Native writes the config INI on exit, which a closed browser tab never
+// reaches, so settings changed in the menus were lost on reload. The
+// loader calls this before each flush to IndexedDB instead.
+extern "C" EMSCRIPTEN_KEEPALIVE void uzdoom_save_config()
+{
+	M_SaveDefaults(nullptr);
+}
+
 // Signal the JS shell that the engine is shutting down and why. Hides the
 // canvas, shows the "Game exited" panel, and kicks a final IDBFS -> IDB
 // flush. Safe to call even if the JS side hasn't wired onEngineExit — the
@@ -1297,12 +1305,8 @@ static void D_DoomLoop_EmscTick(void*)
 {
 	if (wantToRestart)
 	{
-		// Restart is a rare flow (engine 'restart' CCMD). In the browser
-		// we don't have a clean way to unwind out of set_main_loop back
-		// into the outer GameMain() restart loop — so for v1, just stop
-		// the tick and let the user reload the page. The JS shell's
-		// onEngineExit handler turns this into a visible "Game exited"
-		// panel with a one-click reload button.
+		// The browser cannot re-enter GameMain. The loader reloads the page
+		// after the final save sync or a short timeout.
 		wantToRestart = false;
 		emscripten_cancel_main_loop();
 		try { M_SaveDefaultsFinal(); } catch (...) {}
@@ -1335,7 +1339,13 @@ static void D_DoomLoop_EmscTick(void*)
 	// context loss the instant the runtime dies).
 	try
 	{
-		D_DoomLoop_Iteration(s_emsc_lasttic);
+		// Screen wipes and capped frame rates both block in a loop on
+		// native. Here they'd spin the browser's main thread, so advance
+		// a wipe by one frame, and skip frames that have no tic due.
+		if (WipeInProgress())
+			ContinueWipe();
+		else if (Net_TicDue())
+			D_DoomLoop_Iteration(s_emsc_lasttic);
 	}
 	catch (const CExitEvent &ev)
 	{

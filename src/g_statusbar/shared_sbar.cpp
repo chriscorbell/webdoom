@@ -832,39 +832,26 @@ void DBaseStatusBar::AttachMessage (DHUDMessageBase *msg, uint32_t id, int layer
 			return newIsPic ? f->IsSinglePicFont() : f == newFont;
 		};
 
-		// Count existing anonymous-id messages in this layer's group.
-		// If count + 1 (this new one) > cap, remove the oldest ones until
-		// we'd be at exactly (cap - 1) so that after attaching the new
-		// one we land at cap.
-		int count = 0;
-		for (DHUDMessageBase *p = Messages[layer]; p; p = p->Next)
+		// The two anonymous IDs share a cap, but draw priority puts all -1
+		// messages before all 0 messages. Track insertion order separately.
+		// Ties from older saves go to the last (oldest within an ID) entry.
+		for (;;)
 		{
-			if ((p->SBarID == 0 || p->SBarID == 0xFFFFFFFF) && sameGroup(p))
+			int count = 0;
+			DHUDMessageBase *oldest = nullptr;
+			for (DHUDMessageBase *p = Messages[layer]; p; p = p->Next)
 			{
-				count++;
-			}
-		}
-		// Determine how many to remove (oldest first — they're at the
-		// HEAD of the list, since AttachMessage appends to the end via
-		// the sorted-insertion below).
-		int toRemove = (count + 1) - effectiveCap;
-		if (toRemove > 0)
-		{
-			TObjPtr<DHUDMessageBase *> *cur = &Messages[layer];
-			while (toRemove > 0 && (*cur).Get() != nullptr)
-			{
-				DHUDMessageBase *candidate = (*cur).Get();
-				if ((candidate->SBarID == 0 || candidate->SBarID == 0xFFFFFFFF) && sameGroup(candidate))
+				if ((p->SBarID == 0 || p->SBarID == 0xFFFFFFFF) && sameGroup(p))
 				{
-					*cur = candidate->Next;
-					candidate->Destroy();
-					toRemove--;
-				}
-				else
-				{
-					cur = &candidate->Next;
+					++count;
+					if (!oldest || p->AttachmentOrder <= oldest->AttachmentOrder) oldest = p;
+					msg->AttachmentOrder = max(msg->AttachmentOrder, p->AttachmentOrder + 1);
 				}
 			}
+			if (count < effectiveCap) break;
+			DetachMessage(oldest);
+			oldest->Destroy();
+			if (count == effectiveCap) break;
 		}
 	}
 

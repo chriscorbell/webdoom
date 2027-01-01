@@ -22,6 +22,7 @@ class BoneBuffer
 	unsigned int mBufferSize;
 	unsigned int mByteSize;
     unsigned int mMaxUploadSize;
+	unsigned int mGeneration = 0;	// bumped by Clear(); lets backends cache uploads per buffer fill
 
 public:
 	BoneBuffer(int pipelineNbr = 1);
@@ -35,8 +36,13 @@ public:
 	bool GetBufferType() const { return mBufferType; }
 	int GetBinding(unsigned int index, size_t* pOffset, size_t* pSize);
 
-	// Only for GLES to determin how much data is in the buffer
-	int GetCurrentIndex() { return mIndex; };
+	// Failed reservations still advance mIndex. Never upload past the buffer.
+	int GetCurrentIndex() const
+	{
+		const auto index = mIndex.load();
+		return index < mBufferSize ? index : mBufferSize;
+	}
+	unsigned int GetGeneration() const { return mGeneration; }
 
 	// OpenGL needs the buffer to mess around with the binding.
 	IDataBuffer* GetBuffer() const
