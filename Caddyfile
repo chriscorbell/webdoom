@@ -29,17 +29,16 @@
     # Dockerfile, so a versioned response never changes. Everything else,
     # index.html included, is revalidated on each load (a 304 when nothing
     # changed), so a deploy is picked up on the next visit.
-    @versioned query v=*
-    header @versioned Cache-Control "public, max-age=31536000, immutable"
-
-    @unversioned {
-        not query v=*
+    @versioned {
+        path /uzdoom*.js /uzdoom.wasm /*.pk3 /soundfonts/*.sf2 /freedoom/*.wad
         not path /private/*
+        query v=*
     }
-    header @unversioned Cache-Control "no-cache"
+    header @versioned Cache-Control "public, max-age=31536000, immutable"
+    header ?Cache-Control "no-cache"
 
     # Emscripten produces .wasm with the correct MIME type by default on
-    # Caddy, but be explicit for older or customised setups.
+    # Caddy, but be explicit for older or customized setups.
     @wasm path *.wasm
     header @wasm Content-Type "application/wasm"
 

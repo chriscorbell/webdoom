@@ -2,8 +2,6 @@
 
 Fork of [abootnet/uzdoom-wasm](https://github.com/abootnet/uzdoom-wasm) (WebAssembly port of [UZDoom](https://github.com/UZDoom/UZDoom)) with tweaks to optimize for Brutal Doom v22b6, plus a persistent boot config for auto-launch behavior.
 
-Running at [doom.chriscorbell.com](https://doom.chriscorbell.com).
-
 The upstream fork is the general-purpose project: picker UI, iframe embedding, many IWADs. This one is narrower — a container you point at a directory of WADs so it boots one game. See the [upstream README](https://github.com/abootnet/uzdoom-wasm#readme) for the features not covered here.
 
 ## Deploy
@@ -22,7 +20,7 @@ docker run -d --restart unless-stopped -p 8080:80 \
   ghcr.io/chriscorbell/webdoom:latest
 ```
 
-Visiting the address now loads Doom 2 with Brutal Doom, no picker. The first visit downloads the WADs from `/private/` with a progress bar; later visits read them from the browser's IndexedDB.
+Visiting the address now loads Doom 2 with Brutal Doom, no picker. The first visit downloads the WADs from `/private/` with a progress bar. Later visits reuse unchanged files from the browser's IndexedDB.
 
 Without a `boot.json`, you get the upstream picker UI instead — upload an IWAD, drop in mods, press Launch.
 
@@ -56,13 +54,15 @@ URL strings are never pasted into the engine's argv. Every value is checked agai
 
 ### Side-loaded files
 
-Any file named by `iwad` or `file` that is not already in IndexedDB gets fetched from `/private/<name>`, then saved so later visits skip the download. Each later visit sends a `HEAD` request and downloads the file again only if the server's copy changed, so replacing a mod under the same name reaches returning players. There is no registration step: a name the server does not have returns 404 and falls back to the normal missing-file handling. Anything you drop in the mounted directory is loadable by name.
+The loader fetches files named by `iwad` and `file` from `/private/<name>` and saves them in IndexedDB. On later visits it checks each server file with a `HEAD` request. If the ETag or last modification time changed, it downloads the replacement. Older cached files without this metadata need a one-time refresh. If the server is unreachable or the file is missing, the loader uses the cached copy. Files you upload through the picker stay local.
 
-The Caddyfile serves `/srv/private/` with `X-Robots-Tag: noindex, nofollow`, and makes browsers revalidate it rather than cache it.
+The Caddyfile serves `/srv/private/` with `X-Robots-Tag: noindex, nofollow`. Anyone who can reach the site and knows a filename can download it. Restrict access to the site if the files are private.
 
 ### Caching
 
-The Docker build stamps a hash of the engine files onto every asset URL (`uzdoom.wasm?v=…`). Versioned URLs are cached for a year; `index.html` and anything unversioned is revalidated on each visit. A deploy therefore reaches players on their next visit, and a browser can never pair a new `uzdoom.js` with an old `uzdoom.wasm`.
+The Docker build stamps a hash of the engine files onto each asset URL (`uzdoom.wasm?v=…`). Browsers cache versioned assets for a year and revalidate the page on each visit. Deploying a changed engine gives its files new URLs.
+
+The Docker image includes both Freedoom IWADs. Launching a different game skips both downloads. For a local build, put `freedoom1.wad` and `freedoom2.wad` in `web/assets/` before building to enable the same options.
 
 ## Building from source
 

@@ -87,7 +87,8 @@ void DHUDMessageBase::Serialize(FSerializer &arc)
 {
 	Super::Serialize(arc);
 	arc("next", Next)
-		("sbarid", SBarID);
+		("sbarid", SBarID)
+		("attachmentorder", AttachmentOrder);
 }
 
 DEFINE_ACTION_FUNCTION(DHUDMessageBase, Tick)

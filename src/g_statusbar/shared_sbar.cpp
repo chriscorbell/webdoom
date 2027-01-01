@@ -832,24 +832,26 @@ void DBaseStatusBar::AttachMessage (DHUDMessageBase *msg, uint32_t id, int layer
 			return newIsPic ? f->IsSinglePicFont() : f == newFont;
 		};
 
-		// Collect this layer's anonymous-id messages in the same group.
-		// The layer list is sorted by descending ID, and a new message goes
-		// in front of existing ones with the same ID, so within an ID the
-		// list runs newest to oldest: the oldest are at the end.
-		TArray<DHUDMessageBase *> group;
-		for (DHUDMessageBase *p = Messages[layer]; p; p = p->Next)
+		// The two anonymous IDs share a cap, but draw priority puts all -1
+		// messages before all 0 messages. Track insertion order separately.
+		// Ties from older saves go to the last (oldest within an ID) entry.
+		for (;;)
 		{
-			if ((p->SBarID == 0 || p->SBarID == 0xFFFFFFFF) && sameGroup(p))
+			int count = 0;
+			DHUDMessageBase *oldest = nullptr;
+			for (DHUDMessageBase *p = Messages[layer]; p; p = p->Next)
 			{
-				group.Push(p);
+				if ((p->SBarID == 0 || p->SBarID == 0xFFFFFFFF) && sameGroup(p))
+				{
+					++count;
+					if (!oldest || p->AttachmentOrder <= oldest->AttachmentOrder) oldest = p;
+					msg->AttachmentOrder = max(msg->AttachmentOrder, p->AttachmentOrder + 1);
+				}
 			}
-		}
-		// Remove the oldest until this new one brings the group to the cap.
-		int toRemove = int(group.Size()) + 1 - effectiveCap;
-		for (int i = int(group.Size()) - 1; toRemove > 0 && i >= 0; i--, toRemove--)
-		{
-			DetachMessage(group[i]);
-			group[i]->Destroy();
+			if (count < effectiveCap) break;
+			DetachMessage(oldest);
+			oldest->Destroy();
+			if (count == effectiveCap) break;
 		}
 	}
 

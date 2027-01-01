@@ -92,8 +92,8 @@ public:
 
 private:
 	TObjPtr<DHUDMessageBase*> Next = MakeObjPtr<DHUDMessageBase*>(nullptr);
-;
 	uint32_t SBarID = 0;
+	uint64_t AttachmentOrder = 0;
 	friend class DBaseStatusBar;
 
 };

@@ -1909,11 +1909,26 @@ static bool ShouldWaitForTic()
 
 bool Net_TicDue()
 {
-	if (!ShouldWaitForTic())
-		return true;
+	if (ShouldWaitForTic())
+	{
+		I_SetFrameTime();
+		return I_GetTime() > oldentertics;
+	}
 
-	I_SetFrameTime();
-	return I_GetTime() > oldentertics;
+	// Honor vid_maxfps on high refresh displays without sleeping in FPSLimit.
+	// Carry fractional frame time forward, but drop missed frames after a stall.
+	static double nextFrame = 0;
+	if (vid_maxfps > 0 && !cl_capfps)
+	{
+		using namespace std::chrono;
+		double now = duration<double>(steady_clock::now().time_since_epoch()).count();
+		double interval = 1.0 / vid_maxfps;
+		if (now < nextFrame) return false;
+		if (now - nextFrame >= interval) nextFrame = now;
+		nextFrame += interval;
+	}
+	else nextFrame = 0;
+	return true;
 }
 #endif
 

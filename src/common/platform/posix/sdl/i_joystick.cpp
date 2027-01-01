@@ -50,11 +50,11 @@
 // Browsers report most gamepads in the Gamepad API's "standard" layout:
 // axes 0-3 are the two sticks, buttons 0-15 are A B X Y, bumpers, triggers,
 // back, start, stick clicks, then the d-pad. SDL doesn't pass the layout
-// name on, so recognise it by shape. Such pads get the pad_* keys (and
+// name on, so recognize it by shape. Such pads get the pad_* keys (and
 // their default bindings) instead of the generic joyN ones, which assume a
 // desktop driver's layout and would put pause and the main menu on the
 // triggers.
-bool I_IsStandardGamepad(SDL_Joystick *joy)
+static bool I_IsStandardGamepad(SDL_Joystick *joy)
 {
 	return joy && SDL_JoystickNumAxes(joy) == 4 && SDL_JoystickNumButtons(joy) >= 16;
 }
@@ -70,7 +70,7 @@ int I_GamepadButtonKey(SDL_JoystickID which, int button)
 {
 	if (button < 16 && I_IsStandardGamepad(SDL_JoystickFromInstanceID(which)))
 		return StandardGamepadKeys[button];
-	return KEY_FIRSTJOYBUTTON + button;
+	return button <= KEY_LASTJOYBUTTON - KEY_FIRSTJOYBUTTON ? KEY_FIRSTJOYBUTTON + button : 0;
 }
 #endif
 
@@ -172,6 +172,7 @@ public:
 
 	void SetDefaultConfig()
 	{
+		Axes.Clear();
 		for(int i = 0;i < GetNumAxes();i++)
 		{
 			AxisInfo info;
@@ -380,17 +381,6 @@ void I_StartupJoysticks()
 #endif
 }
 
-#ifdef __EMSCRIPTEN__
-// Browsers reveal a gamepad only once a button is pressed on the focused
-// page, long after startup, so rebuild the list when SDL reports a change.
-void I_RescanJoysticks()
-{
-	if (!JoystickManager)
-		return;
-	delete JoystickManager;
-	JoystickManager = new SDLInputJoystickManager();
-}
-#endif
 void I_ShutdownInput()
 {
 	if(JoystickManager)
@@ -428,5 +418,15 @@ void I_ProcessJoysticks()
 
 IJoystickConfig *I_UpdateDeviceList()
 {
+#ifdef __EMSCRIPTEN__
+	if (JoystickManager)
+	{
+		// Allocate first so a new device cannot reuse the menu's old pointer.
+		// The old manager saves its settings before UpdateJoystickMenu loads them.
+		auto old = JoystickManager;
+		JoystickManager = new SDLInputJoystickManager();
+		delete old;
+	}
+#endif
 	return NULL;
 }

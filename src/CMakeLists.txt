@@ -346,7 +346,7 @@ list( APPEND PROJECT_LIBRARIES "webp" )
 
 if( EMSCRIPTEN AND UZDOOM_WASM_STUB_ZMUSIC )
 	# ZMusic stub was added by the top-level CMakeLists; nothing to find.
-	message(STATUS "[UZDoom WASM] Using ZMusic stub (music disabled).")
+	message(STATUS "[UZDoom WASM] Using ZMusic stub (MUS, MIDI, Ogg Vorbis).")
 elseif( MSVC )
 	find_package( ZMusic )
 else()
@@ -1459,14 +1459,10 @@ if( EMSCRIPTEN )
 		${CMAKE_SOURCE_DIR}/web/shell.html
 	)
 
-	# The shell.html references these by relative path, so the loader and
-	# the melt module must sit next to uzdoom.html in the served directory.
-	add_custom_command(TARGET zdoom POST_BUILD
-		COMMAND ${CMAKE_COMMAND} -E copy_if_different
-		${CMAKE_SOURCE_DIR}/web/uzdoom-loader.js $<TARGET_FILE_DIR:zdoom>/uzdoom-loader.js
-		COMMAND ${CMAKE_COMMAND} -E copy_if_different
-		${CMAKE_SOURCE_DIR}/web/uzdoom-melt.js $<TARGET_FILE_DIR:zdoom>/uzdoom-melt.js
-	)
+	# Refresh these even on incremental builds that don't relink the engine.
+	foreach( _script uzdoom-loader.js uzdoom-melt.js )
+		configure_file("${CMAKE_SOURCE_DIR}/web/${_script}" "${ZDOOM_OUTPUT_DIR}/${_script}" COPYONLY)
+	endforeach()
 
 	# Freedoom, if dropped into web/assets/, is served as plain files that
 	# the loader fetches only when a player picks it. Preloading it into
@@ -1474,10 +1470,7 @@ if( EMSCRIPTEN )
 	# deployment that boots another game.
 	foreach( _freedoom freedoom1.wad freedoom2.wad )
 		if( EXISTS "${CMAKE_SOURCE_DIR}/web/assets/${_freedoom}" )
-			add_custom_command(TARGET zdoom POST_BUILD
-				COMMAND ${CMAKE_COMMAND} -E copy_if_different
-				${CMAKE_SOURCE_DIR}/web/assets/${_freedoom} $<TARGET_FILE_DIR:zdoom>/freedoom/${_freedoom}
-			)
+			configure_file("${CMAKE_SOURCE_DIR}/web/assets/${_freedoom}" "${ZDOOM_OUTPUT_DIR}/freedoom/${_freedoom}" COPYONLY)
 		endif()
 	endforeach()
 endif()

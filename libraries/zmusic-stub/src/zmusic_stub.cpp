@@ -126,7 +126,6 @@ struct MusicImpl {
     stb_vorbis* ogg;
     uint8_t*    ogg_data;       // we own; stb_vorbis holds a pointer into it
     int         ogg_channels;
-    int         ogg_rate;       // the file's own sample rate
 
     // OGG resampler (only used when ogg_rate != kSampleRate). rs_buf holds
     // decoded stereo frames at ogg_rate; rs_pos is the fractional source
@@ -144,7 +143,7 @@ struct MusicImpl {
         : kind(MK_None), looping(false), paused(false), ended(false),
           synth(nullptr), events_head(nullptr), cursor(nullptr),
           cur_ms(0.0), total_ms(0),
-          ogg(nullptr), ogg_data(nullptr), ogg_channels(0), ogg_rate(0),
+          ogg(nullptr), ogg_data(nullptr), ogg_channels(0),
           rs_buf(nullptr), rs_frames(0), rs_end(-1), rs_pos(0.0), rs_step(1.0) {}
 };
 
@@ -551,7 +550,6 @@ static bool open_ogg_from_memory(MusicImpl* m, const uint8_t* data, size_t len) 
     m->ogg          = v;
     m->ogg_data     = buf;
     m->ogg_channels = info.channels;
-    m->ogg_rate     = (int)info.sample_rate;
     reset_ogg_resampler(m);
     return true;
 }
@@ -656,10 +654,10 @@ static void render_midi(MusicImpl* m, float* out, int frames) {
 }
 
 // Decode up to `frames` stereo frames at the file's own rate into out[].
-// Mono files are panned to the centre (stb_vorbis zero-fills extra channels
+// Mono files are panned to the center (stb_vorbis zero-fills extra channels
 // rather than upmixing, so asking it for 2 channels would leave the right ear
-// silent). The -3 dB equal-power centre matches how OpenAL Soft plays a mono
-// music stream natively, and how Web Audio pans centred mono SFX. Looping
+// silent). The -3 dB equal-power center matches how OpenAL Soft plays a mono
+// music stream natively, and how Web Audio pans centered mono SFX. Looping
 // streams wrap to the start without a gap.
 // Returns the number of frames decoded; less than `frames` only at the end
 // of a non-looping stream.

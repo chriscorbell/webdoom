@@ -109,10 +109,10 @@ EM_JS(void, uzdoom_emsc_install_limiter, (), {
         limiter.release.value = 0.2;
         var makeupUndo = ac.createGain();
         makeupUndo.gain.value = Math.pow(10, 0.6 * (threshold - threshold / ratio) / 20);
-        ctx.gain.disconnect();
-        ctx.gain.connect(limiter);
         limiter.connect(makeupUndo);
         makeupUndo.connect(ac.destination);
+        ctx.gain.connect(limiter);
+        ctx.gain.disconnect(ac.destination);
         ctx.uzdoomLimiter = limiter;
     } catch (e) {
         console.warn('[uzdoom] output limiter setup failed:', e);

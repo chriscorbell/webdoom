@@ -213,7 +213,7 @@
   // (docker run -v /host/wads:/srv/private:ro). Any launch-referenced file
   // (iwad or mod) that is missing from IDBFS is fetched from
   // private/<name>, written to /wads/<name>, and persisted to IndexedDB so
-  // subsequent loads skip the fetch entirely.
+  // subsequent loads can check for updates without downloading the body.
   //
   // No lookup table needed: names have already passed the strict filename
   // regexes (no slashes, no traversal), and a name the server doesn't have
@@ -384,10 +384,8 @@
   // per call. If a second call fires while the first's get/put ops haven't
   // completed, the second tx's objectStore request throws
   // `InvalidStateError: The database connection is closing` (or, worse, the
-  // runtime aborts). Five places flush to IDB — the 30 s interval,
-  // visibilitychange, beforeunload, onEngineExit, relaunchBtn, the
-  // sideload-IWAD fetch, and the safety-net second flush in onEngineExit —
-  // and any two firing in the same tick used to corrupt the write.
+  // runtime aborts). Savegames, file downloads, and lifecycle events can
+  // all request a write in the same tick.
   //
   // Guarantees:
   //   * At most one FS.syncfs(false, ...) in flight at any time.
@@ -395,17 +393,14 @@
   //     follow-up call — IDB writes are idempotent for our usage, so a
   //     third+ request during the same window is indistinguishable from
   //     the second waiting one.
-  //   * FS missing or sync-throw is swallowed silently; caller doesn't have
-  //     to guard.
-  //
-  // The initial `FS.syncfs(true, ...)` PULL in bootEngine is not routed
-  // through here — it runs exactly once, before any write could fire (the
-  // periodic interval has a `state.launched` guard that the pull clears).
+  // Never write until the initial pull succeeds. A hidden tab during startup
+  // could otherwise push an empty filesystem over an existing save.
+  let storageReady = false;
   let _syncInFlight = null;
   let _syncQueued   = null;
 
   function syncSavesToIDB() {
-    if (typeof FS === 'undefined') return Promise.resolve();
+    if (!storageReady || typeof FS === 'undefined') return Promise.resolve();
     if (_syncInFlight) {
       if (!_syncQueued) {
         _syncQueued = _syncInFlight.then(() => {
@@ -436,29 +431,20 @@
   // silently; Firefox shows a prompt, which is why this waits for a save
   // rather than firing on page load.
   let persistRequested = false;
-  Module.onGameSaved = function () {
+  Module.onGameSaved = async function () {
     if (persistRequested || !navigator.storage || !navigator.storage.persist) return;
     persistRequested = true;
-    navigator.storage.persisted()
-      .then((already) => already || navigator.storage.persist())
-      .then((granted) => console.log('[uzdoom-loader] persistent storage ' + (granted ? 'granted' : 'not granted')))
-      .catch(() => {});
+    try {
+      const granted = await navigator.storage.persisted?.() || await navigator.storage.persist();
+      console.log('[uzdoom-loader] persistent storage ' + (granted ? 'granted' : 'not granted'));
+    } catch (e) { /* Storage permissions are optional. */ }
   };
 
   function _doSyncWrite() {
-    _syncInFlight = new Promise((resolve) => {
-      try {
-        FS.syncfs(false, (err) => {
-          if (err) console.warn('[syncfs] write:', err);
-          _syncInFlight = null;
-          resolve();
-        });
-      } catch (e) {
-        // Runtime may be shutting down (onEngineExit path, beforeunload).
-        _syncInFlight = null;
-        resolve();
-      }
-    });
+    _syncInFlight = new Promise((resolve, reject) => {
+      FS.syncfs(false, (err) => err ? reject(err) : resolve());
+    }).catch((err) => console.warn('[syncfs] write:', err))
+      .finally(() => { _syncInFlight = null; });
     return _syncInFlight;
   }
 
@@ -489,6 +475,8 @@
     if (!reason && fatalErrorText) reason = fatalErrorText;
     if (reason && /Could not (re)?alloc/.test(reason)) reason += ' — the browser ran out of memory for the game.';
 
+    if (document.pointerLockElement === $('canvas')) document.exitPointerLock();
+    if (document.fullscreenElement === $('canvas')) document.exitFullscreen().catch(() => {});
     $('canvas').classList.add('hidden');
     $('fsBtn').classList.add('hidden');
     $('boot').classList.add('hidden');
@@ -546,9 +534,13 @@
     if (!state.engineRunning || state.exited) return;
     console.error('[uzdoom-loader] engine crashed:', reason);
     syncSavesToIDB();
-    showExitPanel(-1, 'The engine crashed (' + reason + '). Your saves are kept.');
+    showExitPanel(-1, 'The engine crashed (' + reason + ').');
   }
-  Module.onAbort = function (what) { onCrash(String(what || 'abort')); };
+  Module.onAbort = function (what) {
+    if (!window.crossOriginIsolated || state.exited) return;
+    if (state.engineRunning) onCrash(String(what || 'abort'));
+    else showExitPanel(-1, fatalErrorText || String(what || 'Engine startup aborted.'));
+  };
   window.addEventListener('error', (e) => {
     const err = e.error;
     if ((typeof WebAssembly !== 'undefined' && err instanceof WebAssembly.RuntimeError) ||
@@ -576,12 +568,20 @@
 
   // ---- FS mounting + user file writes ------------------------------------
 
-  function mountFilesystems() {
-    try { FS.mkdir(IDB_WAD_MOUNT); } catch (e) {}
-    try { FS.mkdir(IDB_CFG_MOUNT); } catch (e) {}
-    try { FS.mkdir(IDB_CFG_MOUNT + '/uzdoom'); } catch (e) {}
+  let mounted = false;
+  function restoreStorage(ready) {
+    // A missing IWAD returns to the picker. Reuse the populated mounts on retry.
+    if (mounted) return ready();
+    FS.mkdirTree(IDB_WAD_MOUNT);
+    FS.mkdirTree(IDB_CFG_MOUNT);
     FS.mount(IDBFS, {}, IDB_WAD_MOUNT);
     FS.mount(IDBFS, {}, IDB_CFG_MOUNT);
+    mounted = true;
+    FS.syncfs(true, (err) => {
+      if (err) console.warn('[syncfs] restore failed, disabling writes:', err);
+      storageReady = !err;
+      ready();
+    });
   }
 
   function fsExists(path) {
@@ -590,6 +590,7 @@
 
   function writeUserFiles() {
     const args = [];
+    const uploads = [];
     if (state.iwad && state.iwad.bundled) {
       if (!fsExists('/' + state.iwad.bundled)) {
         throw new Error('Could not download ' + state.iwad.bundled + '. Check the connection and try again.');
@@ -607,6 +608,7 @@
     } else if (state.iwad) {
       const p = IDB_WAD_MOUNT + '/' + state.iwad.name;
       FS.writeFile(p, state.iwad.data);
+      uploads.push(state.iwad.name);
       args.push('-iwad', p);
     }
     for (const m of state.mods) {
@@ -620,8 +622,16 @@
         }
       } else {
         FS.writeFile(p, m.data);
+        uploads.push(m.name);
       }
       args.push('-file', p);
+    }
+    if (uploads.length) {
+      // A picker upload takes precedence over any same-named server file.
+      const meta = readSideloadMeta();
+      for (const name of uploads) meta[name] = { local: true };
+      FS.writeFile(SIDELOAD_META, JSON.stringify(meta));
+      syncSavesToIDB();
     }
     // User-supplied SoundFont overrides the server-hosted default. The
     // ZMusic stub probes /soundfonts/uzdoom.sf2 first, then /soundfont.sf2,
@@ -750,8 +760,11 @@
   const SIDELOAD_META = IDB_WAD_MOUNT + '/.sideload.json';
 
   function readSideloadMeta() {
-    try { return JSON.parse(FS.readFile(SIDELOAD_META, { encoding: 'utf8' })); }
-    catch (e) { return {}; }
+    try {
+      const meta = JSON.parse(FS.readFile(SIDELOAD_META, { encoding: 'utf8' }));
+      if (meta && typeof meta === 'object' && !Array.isArray(meta)) return meta;
+    } catch (e) { /* First launch or invalid metadata. */ }
+    return {};
   }
 
   function validatorsOf(resp) {
@@ -764,12 +777,37 @@
 
   function sameValidators(a, b) {
     if (a.etag && b.etag) return a.etag === b.etag;
-    return a.modified === b.modified && a.size === b.size;
+    return !!a.modified && a.modified === b.modified && a.size === b.size;
   }
 
-  // Whether the cached copy at `path` still matches the server. Offline, or
+  // Before metadata existed, picker uploads and downloads shared a directory.
+  // Preserve a different local file during migration. Compare in chunks so a
+  // large mod doesn't need another full-size copy in memory.
+  function preserveLegacyFile(name, path, bytes) {
+    if (FS.stat(path).size === bytes.length) {
+      const stream = FS.open(path, 'r');
+      try {
+        const chunk = new Uint8Array(65536);
+        let offset = 0;
+        while (offset < bytes.length) {
+          const n = FS.read(stream, chunk, 0, Math.min(chunk.length, bytes.length - offset));
+          if (!n || !chunk.subarray(0, n).every((v, i) => v === bytes[offset + i])) break;
+          offset += n;
+        }
+        if (offset === bytes.length) return;
+      } finally {
+        FS.close(stream);
+      }
+    }
+    const dir = IDB_WAD_MOUNT + '/.legacy';
+    FS.mkdirTree(dir);
+    if (!fsExists(dir + '/' + name)) FS.rename(path, dir + '/' + name);
+  }
+
+  // Whether the cached copy still matches the server. Offline, or
   // when the server doesn't have the file, the cached copy wins.
-  async function sideloadIsCurrent(name, path, meta) {
+  async function sideloadIsCurrent(name, cached) {
+    if (cached?.local) return true;
     let resp;
     try {
       resp = await fetch(sideloadPath(name), { method: 'HEAD', cache: 'no-store' });
@@ -777,13 +815,9 @@
       return true;
     }
     if (!resp.ok) return true;
-    const server = validatorsOf(resp);
-    if (meta[name]) return sameValidators(meta[name], server);
-    // Downloaded before validators were recorded: trust it if the size
-    // matches, and remember the server's validators from now on.
-    const current = server.size === null || server.size === FS.stat(path).size;
-    if (current) meta[name] = server;
-    return current;
+    // A matching size alone can't establish freshness. Refresh old entries
+    // once before recording validators from the actual download.
+    return cached && sameValidators(cached, validatorsOf(resp));
   }
 
   // Fetch launch-referenced files (IWAD and mods) from the server's
@@ -801,12 +835,12 @@
     if (wanted.length === 0) return;
 
     const meta = readSideloadMeta();
-    const metaBefore = JSON.stringify(meta);
-    for (const name of wanted) {
+    let downloaded = false;
+    for (const name of new Set(wanted)) {
       const p = IDB_WAD_MOUNT + '/' + name;
       if (fsExists(p)) {
         setStatus(`Checking ${name}…`);
-        if (await sideloadIsCurrent(name, p, meta)) continue;
+        if (await sideloadIsCurrent(name, meta[name])) continue;
         console.log(`[uzdoom-loader] ${name} changed on the server, downloading it again`);
       }
 
@@ -826,14 +860,16 @@
           init: { cache: 'no-store' },
           onResponse: (resp) => { server = validatorsOf(resp); },
         });
+        if (!meta[name] && fsExists(p)) preserveLegacyFile(name, p, buf);
         FS.writeFile(p, buf);
         meta[name] = server;
+        downloaded = true;
         console.log(`[uzdoom-loader] side-loaded ${name} (${formatBytes(buf.length)})`);
       } catch (e) {
         console.warn(`[uzdoom-loader] side-load failed for ${name}:`, e);
       }
     }
-    if (JSON.stringify(meta) !== metaBefore) {
+    if (downloaded) {
       FS.writeFile(SIDELOAD_META, JSON.stringify(meta));
       // Persist to IndexedDB so the next launch finds them without a fetch.
       syncSavesToIDB();
@@ -858,17 +894,14 @@
   }
 
   function bootEngine() {
-    mountFilesystems();
     setStatus('Syncing saves from IndexedDB…');
-    FS.syncfs(true, async (err) => {
-      if (err) console.warn('syncfs pull:', err);
+    restoreStorage(async () => {
       try { await fetchCoreAssets(); }
       catch (e) { console.error('core asset fetch failed', e); }
 
       await fetchBundledIwad();
 
-      // Fetch any launch-referenced files that are side-loaded on the
-      // server but not yet cached in IDBFS (first-run path).
+      // Check the server for missing or updated launch files.
       await resolveSideloadedFiles();
 
       let userArgs;
@@ -883,6 +916,8 @@
         state.launched = false;
         state.iwad = null;
         state.mods = [];
+        renderModChips();
+        $('iwadDesc').textContent = 'No IWAD selected.';
         $('iwadPicker').classList.remove('filled');
         $('launchBtn').disabled = true;
         return;
@@ -981,6 +1016,7 @@
 
       try {
         Module.callMain(userArgs);
+        if (state.exited) return;
         state.engineRunning = true;
       } catch (e) {
         // ExitStatus is normal exit — handled via Module.onExit.
@@ -997,6 +1033,7 @@
       // the way up the chain (keeps the callMain catch above simple).
       (async () => {
         const snap = await snapshotPromise;
+        if (state.exited) return;
         if (!snap) { revealCut(); return; }
 
         // Wait a few rAFs for the engine's first draw to land on the
@@ -1021,6 +1058,7 @@
         // covered. Hiding boot in the same turn is then seamless:
         // boot disappears and the overlay (showing the snapshot of
         // boot) takes its place with no visible transition.
+        if (state.exited) return;
         window.UZDoomMelt.runOn(snap, announceReveal);
         $('boot').classList.add('hidden');
         $('fsBtn').classList.remove('hidden');
@@ -1065,15 +1103,13 @@
   // Module.requestFullscreen would also work, but it can fight with SDL's
   // resize handler, so we use the standard DOM API on the canvas directly.
 
-  // In fullscreen, lock the keyboard so keys the browser would otherwise
-  // take (Esc, Ctrl+W, Ctrl+T, Alt+Tab-style shortcuts) reach the game.
-  // Esc then opens the game menu; holding it leaves fullscreen. Chromium
-  // only; elsewhere this is a no-op.
+  // Let Escape open the menu in fullscreen. Holding it still exits
+  // fullscreen, and other browser shortcuts keep their normal behavior.
   document.addEventListener('fullscreenchange', () => {
     const kb = navigator.keyboard;
     if (!kb || !kb.lock) return;
-    if (document.fullscreenElement) kb.lock().catch(() => {});
-    else kb.unlock();
+    if (document.fullscreenElement === $('canvas')) kb.lock(['Escape']).catch(() => {});
+    else kb.unlock?.();
   });
 
   function toggleFullscreen() {
@@ -1160,7 +1196,7 @@
   $('canvas').addEventListener('webglcontextlost', () => {
     if (!state.engineRunning || state.exited) return;
     syncSavesToIDB();
-    showExitPanel(-1, 'The browser lost the graphics context (GPU reset or out of video memory). Relaunch to continue; your saves are kept.');
+    showExitPanel(-1, 'The browser lost the graphics context (GPU reset or out of video memory). Relaunch to continue.');
   });
 
   $('canvas').addEventListener('click', () => {
@@ -1174,9 +1210,10 @@
   // native raw input avoids. Browsers that can't provide it reject the
   // option, and we lock without it.
   (function rawPointerLock() {
-    const orig = Element.prototype.requestPointerLock;
+    const canvas = $('canvas');
+    const orig = canvas.requestPointerLock;
     if (!orig) return;
-    Element.prototype.requestPointerLock = function (options) {
+    canvas.requestPointerLock = function (options) {
       const result = orig.call(this, Object.assign({ unadjustedMovement: true }, options));
       if (result && typeof result.catch === 'function') {
         return result.catch((e) => {

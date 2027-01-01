@@ -194,7 +194,6 @@ void I_ReleaseMouseCapture()
 #ifdef __EMSCRIPTEN__
 double I_CanvasPixelRatio();
 int I_GamepadButtonKey(SDL_JoystickID which, int button);
-void I_RescanJoysticks();
 #endif
 
 static void MouseRead ()
@@ -486,6 +485,7 @@ void MessagePump (const SDL_Event &sev)
 	case SDL_JOYBUTTONUP:
 		event.type = sev.type == SDL_JOYBUTTONDOWN ? EV_KeyDown : EV_KeyUp;
 #ifdef __EMSCRIPTEN__
+		if (!use_joystick && sev.type == SDL_JOYBUTTONDOWN) break;
 		event.data1 = I_GamepadButtonKey(sev.jbutton.which, sev.jbutton.button);
 #else
 		event.data1 = KEY_FIRSTJOYBUTTON + sev.jbutton.button;
@@ -497,12 +497,9 @@ void MessagePump (const SDL_Event &sev)
 #ifdef __EMSCRIPTEN__
 	case SDL_JOYDEVICEADDED:
 	case SDL_JOYDEVICEREMOVED:
-		// A browser reveals a gamepad only when one of its buttons is
-		// pressed, so the player means to use it, whatever an older saved
-		// config says.
-		if (sev.type == SDL_JOYDEVICEADDED && !use_joystick)
-			use_joystick = true;
-		I_RescanJoysticks();
+		// Refresh the menu and its device pointers together in D_ProcessEvents.
+		event.type = EV_DeviceChange;
+		D_PostEvent(&event);
 		break;
 #endif
 	}

@@ -14,13 +14,13 @@ set(NO_SDL_JOYSTICK   OFF CACHE BOOL "" FORCE)
 
 # Stub out features that can't compile to WASM.
 set(UZDOOM_WASM_STUB_LIBVPX  ON CACHE BOOL "Skip libvpx (no movie playback)")
-set(UZDOOM_WASM_STUB_ZMUSIC  ON CACHE BOOL "Link a no-op ZMusic so music is silent but link succeeds")
+set(UZDOOM_WASM_STUB_ZMUSIC  ON CACHE BOOL "Use the web build's lightweight ZMusic implementation")
 set(UZDOOM_WASM_STUB_DISCORD ON CACHE BOOL "Skip Discord RPC integration")
 
 # --- Common compile flags shared between C/C++/link phases ---------------
 # -pthread implies both USE_PTHREADS=1 at compile AND link, needed for
 # <thread> headers and <atomic> in the compiler. We set it centrally.
-# -fexceptions keeps unwinders + typeinfo alive so UZDoom's CFatalError
+# -fwasm-exceptions keeps unwinders + typeinfo alive so UZDoom's CFatalError
 # throws actually surface as a readable error instead of abort(undefined).
 set(_EMSC_COMMON "-pthread -sUSE_SDL=2 -sUSE_PTHREADS=1 -fwasm-exceptions")
 

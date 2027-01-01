@@ -1305,12 +1305,8 @@ static void D_DoomLoop_EmscTick(void*)
 {
 	if (wantToRestart)
 	{
-		// Restart is a rare flow (engine 'restart' CCMD). In the browser
-		// we don't have a clean way to unwind out of set_main_loop back
-		// into the outer GameMain() restart loop — so for v1, just stop
-		// the tick and let the user reload the page. The JS shell's
-		// onEngineExit handler turns this into a visible "Game exited"
-		// panel with a one-click reload button.
+		// The browser cannot re-enter GameMain. The loader reloads the page
+		// after the final save sync or a short timeout.
 		wantToRestart = false;
 		emscripten_cancel_main_loop();
 		try { M_SaveDefaultsFinal(); } catch (...) {}
